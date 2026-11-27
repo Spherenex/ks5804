@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cooling Chamber · KS5804</title>
+<style>
+:root{color-scheme:light;--ink:#17283e;--muted:#536780;--line:#dce6ef;--blue:#175cce;--teal:#08786e;--paper:#fff;--bg:#f2f6fb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1240px;margin:auto;padding:32px 24px 60px}
+header{background:linear-gradient(115deg,#112744,#173f72);border-radius:22px;color:white;padding:28px 32px;display:flex;justify-content:space-between;align-items:flex-start;gap:20px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(29px,5vw,44px);letter-spacing:-.045em}
+h2{font-size:21px;letter-spacing:-.02em;margin-bottom:14px}
+h3{font-size:15px}
+header p{color:#d4e4fa}
+.status{background:#e9f0f8;color:#374e69;border-radius:20px;padding:5px 11px;font-size:12px;font-weight:700;display:inline-block}
+.status[data-active="true"]{background:#dcf5ed;color:#086254}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+section{margin-top:24px}
+.card,details{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0}
+.metric{display:block;font-size:clamp(28px,6vw,42px);font-weight:720;letter-spacing:-.04em;margin-top:7px}
+small,.muted{color:var(--muted)}
+.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.between{justify-content:space-between}
+.controls{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:16px}
+button,input{font:inherit;border:1px solid #b9cada;border-radius:9px;padding:8px 12px;color:var(--ink);background:white}
+button{cursor:pointer;font-weight:650}
+button.primary,button[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:white}
+button:disabled,input:disabled{opacity:.55;cursor:default}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #5593ff;outline-offset:2px}
+label{display:grid;gap:4px;font-size:13px;font-weight:650}
+input[type=number]{width:108px}
+form{margin-top:12px}
+.fan .row,.mode .row{margin-top:12px}
+#notice:empty{display:none}
+#notice{margin-top:14px;color:#833221;background:#fff0e8;padding:10px 14px;border-radius:10px}
+canvas{width:100%;height:168px;display:block;margin-top:10px}
+.table-wrap{overflow:auto;max-height:410px}
+table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{padding:9px 12px;border-bottom:1px solid var(--line)}
+th{background:#f2f6fb;position:sticky;top:0}
+summary{cursor:pointer;font-weight:650}
+details{margin-top:16px}
+@media(max-width:850px){.controls{grid-template-columns:1fr 1fr}.mode{grid-column:1/-1}}
+@media(max-width:620px){main{padding:16px 12px 36px}header{padding:20px}.grid{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.metrics .card{padding:10px}.metric{font-size:clamp(17px,5.2vw,30px)}.controls{gap:8px}.controls .card{padding:12px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><p>KS5804 · Thermoelectric cooling</p><h1>Cooling Chamber</h1></div>
+  <span class="status" id="connection" role="status">Loading Firebase</span>
+</header>
+<details id="access">
+  <summary>Firebase access</summary>
+  <form id="login" class="row">
+    <label>Email <input id="email" type="email" autocomplete="username" required></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary">Sign in</button>
+    <button id="logout" type="button" hidden>Sign out</button>
+  </form>
+  <small id="account">Sign in if your database rules require authentication.</small>
+</details>
+<p id="notice" role="status"></p>
+<section aria-labelledby="readings">
+  <h2 id="readings">Live readings</h2>
+  <div class="grid metrics">
+    <article class="card"><h3>Temperature</h3><output class="metric" id="Temp">—</output><small id="temp-state">Waiting for reading</small></article>
+    <article class="card"><h3>Humidity</h3><output class="metric" id="Humidity">—</output><small>Relative humidity</small></article>
+    <article class="card"><h3>Voltage</h3><output class="metric" id="voltage">—</output><small>Battery voltage</small></article>
+  </div>
+</section>
+<section aria-labelledby="cooling">
+  <h2 id="cooling">Cooling controls</h2>
+  <div class="controls">
+    <article class="card mode">
+      <h3>Operating mode</h3>
+      <div class="row"><button data-mode="manual" disabled>Manual</button><button data-mode="auto" disabled>Automatic</button></div>
+      <form id="settings" class="row">
+        <label>Target (°C)<input id="target" type="number" min="0" max="50" step="0.1" value="28" required disabled></label>
+        <button id="save" disabled>Save target</button>
+      </form>
+      <small id="thresholds"></small>
+    </article>
+    <article class="card fan">
+      <div class="row between"><h3>Fan 1</h3><span class="status" id="relay1">Unknown</span></div>
+      <div class="row"><button data-relay="relay1" data-value="1" disabled>On</button><button data-relay="relay1" data-value="0" disabled>Off</button></div>
+      <small>Firebase relay 1 status</small>
+    </article>
+    <article class="card fan">
+      <div class="row between"><h3>Fan 2</h3><span class="status" id="relay2">Unknown</span></div>
+      <div class="row"><button data-relay="relay2" data-value="1" disabled>On</button><button data-relay="relay2" data-value="0" disabled>Off</button></div>
+      <small>Firebase relay 2 status</small>
+    </article>
+  </div>
+  <p class="muted" style="margin-top:9px">Keep this dashboard open and connected for automatic control and history logging.</p>
+</section>
+<section aria-labelledby="trends">
+  <h2 id="trends">Sensor trends</h2>
+  <div class="grid">
+    <article class="card"><h3>Temperature (°C)</h3><canvas id="temp-chart" role="img" aria-label="Temperature history graph"></canvas></article>
+    <article class="card"><h3>Humidity (%)</h3><canvas id="humidity-chart" role="img" aria-label="Humidity history graph"></canvas></article>
+    <article class="card"><h3>Voltage (V)</h3><canvas id="voltage-chart" role="img" aria-label="Voltage history graph"></canvas></article>
+  </div>
+</section>
+<section aria-labelledby="history">
+  <h2 id="history">Reading history</h2>
+  <div class="card table-wrap">
+    <table><thead><tr><th scope="col">Time (IST)</th><th scope="col">Temperature</th><th scope="col">Humidity</th><th scope="col">Voltage</th></tr></thead>
+    <tbody id="history-rows"><tr><td colspan="4">Waiting for Firebase</td></tr></tbody></table>
+  </div>
+  <small>Latest 120 samples · one per minute while connected</small>
+</section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const report = message => { $('notice').textContent = message; };
+const fields = {Temp:[1,'°C'], Humidity:[1,'%'], voltage:[2,'V']};
+const relays = ['relay1','relay2'];
+const modeButtons = [...document.querySelectorAll('[data-mode]')];
+const fanButtons = [...document.querySelectorAll('[data-relay]')];
+const base = '5804';
+const config = {
+  apiKey: 'AIzaSyAr4IYnykpwovqOJWzfBd7abVdAma_Ig3Q',
+  authDomain: 'diet-planner-3bdf3.firebaseapp.com',
+  databaseURL: 'https://diet-planner-3bdf3-default-rtdb.firebaseio.com',
+  projectId: 'diet-planner-3bdf3',
+  appId: '1:927878354911:web:2e616b171a267b9910566a'
+};
+const dateFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone:'Asia/Kolkata', day:'2-digit', month:'short', hour:'2-digit',
+  minute:'2-digit', second:'2-digit', hour12:false
+});
+const timeFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone:'Asia/Kolkata', hour:'2-digit', minute:'2-digit', hour12:false
+});
+const numeric = value => {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+const format = (value, field) => numeric(value) === null
+  ? '—' : numeric(value).toFixed(fields[field][0]) + ' ' + fields[field][1];
+
+function nextRelay(temperature, current, onAt, offAt) {
+  if (temperature >= onAt) return 1;
+  if (temperature <= offAt) return 0;
+  return current;
+}
+function draw(canvas, history, field, color) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(ratio,ratio);
+  ctx.font = '11px system-ui';
+  ctx.fillStyle = '#536780';
+  const points = history.map(row => ({time:row.time, value:numeric(row[field])}));
+  const values = points.flatMap(point => point.value === null ? [] : [point.value]);
+  if (!values.length) {
+    ctx.fillText('No samples yet', 8, 24);
+    return;
+  }
+  const left = 40, right = width - 12, top = 10, bottom = height - 26;
+  const min = Math.min(...values), max = Math.max(...values);
+  const pad = Math.max((max - min) * .15, field === 'voltage' ? .05 : .5);
+  const low = min - pad, high = max + pad;
+  const start = points[0].time, end = points.at(-1).time;
+  for (let line = 0; line < 4; line++) {
+    const y = top + (bottom - top) * line / 3;
+    ctx.strokeStyle = '#e3ebf4';
+    ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(right,y); ctx.stroke();
+    ctx.fillText((high - (high - low) * line / 3).toFixed(fields[field][0]), 0, y + 4);
+  }
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 2;
+  let previous = null;
+  for (const point of points) {
+    if (point.value === null) { previous = null; continue; }
+    const x = start === end ? (left + right) / 2 : left + (right - left) * (point.time - start) / (end - start);
+    const y = bottom - (bottom - top) * (point.value - low) / (high - low);
+    if (previous && point.time - previous.time <= 90000) {
+      ctx.beginPath(); ctx.moveTo(previous.x,previous.y); ctx.lineTo(x,y); ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(x,y,2,0,Math.PI*2); ctx.fill();
+    previous = {x,y,time:point.time};
+  }
+  ctx.fillStyle = '#536780';
+  ctx.fillText(timeFormat.format(start),left,height - 5);
+  if (end !== start) {
+    ctx.textAlign = 'right';
+    ctx.fillText(timeFormat.format(end),right,height - 5);
+  }
+}
+
+async function start() {
+  const sdk = 'https://www.gstatic.com/firebasejs/11.10.0/';
+  const [appSdk, dbSdk, authSdk] = await Promise.all([
+    import(sdk + 'firebase-app.js'), import(sdk + 'firebase-database.js'),
+    import(sdk + 'firebase-auth.js')
+  ]);
+  const {getDatabase, ref, onValue, update, set, query, orderByKey, limitToLast, serverTimestamp} = dbSdk;
+  const {getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence, browserSessionPersistence} = authSdk;
+  const app = appSdk.initializeApp(config);
+  const db = getDatabase(app);
+  const auth = getAuth(app);
+  const state = {};
+  const ready = new Set();
+  let online = false, busy = false, logging = false, lastMinute = null, offset = 0;
+  let history = [], stop = [];
+  const settings = () => ({
+    mode: state.dashboardSettings?.mode === 'auto' ? 'auto' : 'manual',
+    target: numeric(state.dashboardSettings?.target) ?? 28
+  });
+  const canControl = () => online && ['dashboardSettings', ...relays].every(key => ready.has(key));
+  function charts() {
+    draw($('temp-chart'),history,'Temp','#175cce');
+    draw($('humidity-chart'),history,'Humidity','#08786e');
+    draw($('voltage-chart'),history,'voltage','#7744ac');
+  }
+  function render() {
+    const {mode,target} = settings();
+    const temperature = numeric(state.Temp);
+    $('connection').textContent = online ? 'Firebase connected' : 'Firebase offline · reconnecting';
+    $('connection').dataset.active = online;
+    for (const field of Object.keys(fields)) $(field).textContent = format(state[field],field);
+    $('temp-state').textContent = temperature === null ? 'Waiting for reading'
+      : temperature >= target + 1 ? 'Above target' : temperature <= target ? 'At or below target' : 'Near target';
+    $('thresholds').textContent = `Fan 1 on at ${(target+1).toFixed(1)} °C, Fan 2 on at ${(target+2).toFixed(1)} °C. Both off at ${target.toFixed(1)} °C.`;
+    for (const button of modeButtons) {
+      button.disabled = !canControl() || busy;
+      button.setAttribute('aria-pressed',ready.has('dashboardSettings') && mode === button.dataset.mode);
+    }
+    for (const relay of relays) {
+      const value = numeric(state[relay]);
+      $(relay).textContent = value === 1 ? 'On' : value === 0 ? 'Off' : 'Unknown';
+      $(relay).dataset.active = value === 1;
+    }
+    for (const button of fanButtons) {
+      button.disabled = !canControl() || busy || mode !== 'manual';
+      button.setAttribute('aria-pressed',numeric(state[button.dataset.relay]) === Number(button.dataset.value));
+    }
+    $('target').disabled = $('save').disabled = !canControl() || busy;
+    if (!$('target').matches(':focus') && !$('target').dataset.edited) $('target').value = target;
+  }
+  async function write(path, patch, message) {
+    busy = true;
+    render();
+    try {
+      await update(ref(db,path),patch);
+      return true;
+    } catch (error) {
+      report(message + ' ' + error.message);
+      return false;
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+  async function automate() {
+    const {mode,target} = settings();
+    const temperature = numeric(state.Temp);
+    if (!canControl() || busy || mode !== 'auto' || temperature === null) return;
+    const patch = {};
+    relays.forEach((relay,index) => {
+      const current = numeric(state[relay]);
+      const next = nextRelay(temperature,current,target + index + 1,target);
+      if (next !== current) patch[relay] = next;
+    });
+    if (Object.keys(patch).length) await write(base,patch,'Automatic fan update failed.');
+  }
+  async function logReading() {
+    const minute = Math.floor((Date.now() + offset) / 60000);
+    if (!online || logging || minute === lastMinute || !ready.has('Temp')) return;
+    const record = {time:serverTimestamp()};
+    for (const key of Object.keys(fields)) {
+      if (!ready.has(key) || numeric(state[key]) === null) return;
+      record[key] = numeric(state[key]);
+    }
+    logging = true;
+    try {
+      await set(ref(db,`${base}/history/${String(minute).padStart(12,'0')}`),record);
+      lastMinute = minute;
+    } catch (error) {
+      report('History could not be saved. ' + error.message);
+    } finally { logging = false; }
+  }
+  function permissionError(error) {
+    if (!auth.currentUser) $('access').open = true;
+    report('Firebase read failed. Check sign-in and database rules for /5804. ' + error.message);
+  }
+  function renderHistory(message = 'No saved readings yet') {
+    const rows = $('history-rows');
+    rows.replaceChildren();
+    for (const entry of [...history].reverse()) {
+      const row = rows.insertRow();
+      row.insertCell().textContent = dateFormat.format(entry.time);
+      for (const key of Object.keys(fields)) row.insertCell().textContent = format(entry[key],key);
+    }
+    if (!history.length) {
+      const cell = rows.insertRow().insertCell();
+      cell.colSpan = 4;
+      cell.textContent = message;
+    }
+    charts();
+  }
+  function listen() {
+    stop.forEach(unsubscribe => unsubscribe());
+    ready.clear();
+    for (const key of Object.keys(state)) delete state[key];
+    history = [];
+    lastMinute = null;
+    render();
+    renderHistory('Loading history…');
+    stop = [...Object.keys(fields),...relays,'dashboardSettings'].map(key =>
+      onValue(ref(db,`${base}/${key}`), snapshot => {
+        ready.add(key);
+        state[key] = snapshot.val();
+        render();
+        void automate();
+      }, error => {
+        ready.delete(key);
+        delete state[key];
+        render();
+        permissionError(error);
+      })
+    );
+    stop.push(onValue(query(ref(db,base + '/history'),orderByKey(),limitToLast(120)), snapshot => {
+      history = [];
+      snapshot.forEach(child => {
+        const row = child.val();
+        const time = numeric(row?.time);
+        if (time !== null && Math.abs(time) <= 8640000000000000) history.push({...row,time});
+      });
+      history.sort((a,b) => a.time - b.time);
+      renderHistory();
+    }, error => { renderHistory('History access denied'); permissionError(error); }));
+  }
+  onValue(ref(db,'.info/connected'),snapshot => {
+    online = snapshot.val() === true;
+    render();
+  });
+  onValue(ref(db,'.info/serverTimeOffset'),snapshot => { offset = numeric(snapshot.val()) ?? 0; });
+  onAuthStateChanged(auth,user => {
+    report('');
+    $('account').textContent = user ? 'Signed in as ' + user.email : 'Sign in if your database rules require authentication.';
+    $('logout').hidden = !user;
+    listen();
+  });
+  $('login').addEventListener('submit',async event => {
+    event.preventDefault();
+    try {
+      await setPersistence(auth,browserSessionPersistence);
+      await signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);
+      $('access').open = false;
+    } catch (error) {
+      report('Sign-in failed. ' + error.message);
+    } finally { $('password').value = ''; }
+  });
+  $('logout').onclick = async () => {
+    try { await signOut(auth); } catch (error) { report(error.message); }
+  };
+  for (const button of modeButtons) button.onclick = async () => {
+    if (!canControl() || busy) return;
+    report('');
+    if (await write(base + '/dashboardSettings',{mode:button.dataset.mode},'Mode change failed.')) await automate();
+  };
+  for (const button of fanButtons) button.onclick = () => {
+    if (!canControl() || busy || settings().mode !== 'manual') return;
+    report('');
+    void write(base,{[button.dataset.relay]:Number(button.dataset.value)},'Fan command failed.');
+  };
+  $('target').oninput = () => { $('target').dataset.edited = 'true'; };
+  $('settings').onsubmit = async event => {
+    event.preventDefault();
+    if (!canControl() || busy) return;
+    report('');
+    if (await write(base + '/dashboardSettings',{target:$('target').valueAsNumber},'Target update failed.')) {
+      delete $('target').dataset.edited;
+      await automate();
+    }
+  };
+  let ticks = 0;
+  setInterval(() => {
+    void automate();
+    // Retry an unsuccessful history write every 15 seconds.
+    if (++ticks % 15 === 0) void logReading();
+  },1000);
+  window.addEventListener('resize',charts);
+}
+start().catch(error => {
+  $('connection').textContent = 'Firebase unavailable';
+  report('Could not load Firebase. Check your internet connection. ' + error.message);
+});
+</script>
+</body>
+</html>
