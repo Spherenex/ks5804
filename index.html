@@ -78,11 +78,14 @@ details{margin-top:16px}
     <article class="card mode">
       <h3>Operating mode</h3>
       <div class="row"><button data-mode="manual" disabled>Manual</button><button data-mode="auto" disabled>Automatic</button></div>
-      <form id="settings" class="row">
-        <label>Target (°C)<input id="target" type="number" min="0" max="50" step="0.1" value="28" required disabled></label>
-        <button id="save" disabled>Save target</button>
+      <form id="settings" class="row" novalidate>
+        <label>Fan 1 on at (°C)<input id="fan1On" class="limit" type="number" min="0" max="60" step="any" value="29" required disabled></label>
+        <label>Fan 2 on at (°C)<input id="fan2On" class="limit" type="number" min="0" max="60" step="any" value="30" required disabled></label>
+        <label>Both off at (°C)<input id="fanOff" class="limit" type="number" min="0" max="60" step="any" value="28" required disabled></label>
+        <button id="save" disabled>Save condition</button>
       </form>
       <small id="thresholds"></small>
+      <small id="saved" style="display:block;color:var(--teal)"></small>
     </article>
     <article class="card fan">
       <div class="row between"><h3>Fan 1</h3><span class="status" id="relay1">Unknown</span></div>
@@ -214,10 +217,17 @@ async function start() {
   const ready = new Set();
   let online = false, busy = false, logging = false, lastMinute = null, offset = 0;
   let history = [], stop = [];
-  const settings = () => ({
-    mode: state.dashboardSettings?.mode === 'auto' ? 'auto' : 'manual',
-    target: numeric(state.dashboardSettings?.target) ?? 28
-  });
+  const limitInputs = ['fan1On','fan2On','fanOff'];
+  // Thresholds saved in Firebase at 5804/dashboardSettings. Older data that only
+  // has `target` falls back to the previous rule (on at +1 / +2, off at target).
+  const settings = () => {
+    const saved = state.dashboardSettings || {};
+    const target = numeric(saved.target) ?? 28;
+    const fanOff = numeric(saved.fanOff) ?? target;
+    const fan1On = numeric(saved.fan1On) ?? fanOff + 1;
+    const fan2On = numeric(saved.fan2On) ?? fan1On + 1;
+    return {mode: saved.mode === 'auto' ? 'auto' : 'manual', fan1On, fan2On, fanOff};
+  };
   const canControl = () => online && ['dashboardSettings', ...relays].every(key => ready.has(key));
   function charts() {
     draw($('temp-chart'),history,'Temp','#175cce');
@@ -225,14 +235,15 @@ async function start() {
     draw($('voltage-chart'),history,'voltage','#7744ac');
   }
   function render() {
-    const {mode,target} = settings();
+    const {mode,fan1On,fan2On,fanOff} = settings();
     const temperature = numeric(state.Temp);
     $('connection').textContent = online ? 'Firebase connected' : 'Firebase offline · reconnecting';
     $('connection').dataset.active = online;
     for (const field of Object.keys(fields)) $(field).textContent = format(state[field],field);
     $('temp-state').textContent = temperature === null ? 'Waiting for reading'
-      : temperature >= target + 1 ? 'Above target' : temperature <= target ? 'At or below target' : 'Near target';
-    $('thresholds').textContent = `Fan 1 on at ${(target+1).toFixed(1)} °C, Fan 2 on at ${(target+2).toFixed(1)} °C. Both off at ${target.toFixed(1)} °C.`;
+      : temperature >= fan2On ? 'Above Fan 2 limit' : temperature >= fan1On ? 'Above Fan 1 limit'
+      : temperature <= fanOff ? 'At or below off limit' : 'Between limits';
+    $('thresholds').textContent = `Saved: Fan 1 on at ${fan1On.toFixed(1)} °C, Fan 2 on at ${fan2On.toFixed(1)} °C. Both off at ${fanOff.toFixed(1)} °C.`;
     for (const button of modeButtons) {
       button.disabled = !canControl() || busy;
       button.setAttribute('aria-pressed',ready.has('dashboardSettings') && mode === button.dataset.mode);
@@ -246,8 +257,12 @@ async function start() {
       button.disabled = !canControl() || busy || mode !== 'manual';
       button.setAttribute('aria-pressed',numeric(state[button.dataset.relay]) === Number(button.dataset.value));
     }
-    $('target').disabled = $('save').disabled = !canControl() || busy;
-    if (!$('target').matches(':focus') && !$('target').dataset.edited) $('target').value = target;
+    const current = {fan1On,fan2On,fanOff};
+    $('save').disabled = !canControl() || busy;
+    for (const id of limitInputs) {
+      $(id).disabled = !canControl() || busy;
+      if (!$(id).matches(':focus') && !$('settings').dataset.edited) $(id).value = current[id];
+    }
   }
   async function write(path, patch, message) {
     busy = true;
@@ -264,13 +279,15 @@ async function start() {
     }
   }
   async function automate() {
-    const {mode,target} = settings();
+    const {mode,fan1On,fan2On,fanOff} = settings();
     const temperature = numeric(state.Temp);
     if (!canControl() || busy || mode !== 'auto' || temperature === null) return;
+    const onAt = [fan1On,fan2On];
     const patch = {};
     relays.forEach((relay,index) => {
       const current = numeric(state[relay]);
-      const next = nextRelay(temperature,current,target + index + 1,target);
+      // Unknown relay state between the limits is treated as off.
+      const next = nextRelay(temperature,current,onAt[index],fanOff) ?? 0;
       if (next !== current) patch[relay] = next;
     });
     if (Object.keys(patch).length) await write(base,patch,'Automatic fan update failed.');
@@ -376,13 +393,26 @@ async function start() {
     report('');
     void write(base,{[button.dataset.relay]:Number(button.dataset.value)},'Fan command failed.');
   };
-  $('target').oninput = () => { $('target').dataset.edited = 'true'; };
+  $('settings').oninput = () => { $('settings').dataset.edited = 'true'; $('saved').textContent = ''; };
   $('settings').onsubmit = async event => {
     event.preventDefault();
     if (!canControl() || busy) return;
     report('');
-    if (await write(base + '/dashboardSettings',{target:$('target').valueAsNumber},'Target update failed.')) {
-      delete $('target').dataset.edited;
+    const values = {};
+    for (const id of limitInputs) values[id] = Math.round($(id).valueAsNumber * 10) / 10;
+    if (Object.values(values).some(value => !Number.isFinite(value))) {
+      report('Enter all three temperatures before saving.');
+      return;
+    }
+    if (!(values.fanOff < values.fan1On && values.fan1On <= values.fan2On)) {
+      report('"Both off at" must be lower than "Fan 1 on at", and Fan 1 must not be higher than Fan 2.');
+      return;
+    }
+    // `target` is kept equal to the off limit for older readers of this setting.
+    if (await write(base + '/dashboardSettings',{...values,target:values.fanOff},'Saving the condition failed.')) {
+      delete $('settings').dataset.edited;
+      render();
+      $('saved').textContent = 'Saved to Firebase at ' + timeFormat.format(Date.now());
       await automate();
     }
   };
